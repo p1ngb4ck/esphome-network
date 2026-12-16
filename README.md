@@ -46,24 +46,24 @@ Ethernet first: add `ethernet` and `network: priority: [ethernet, wifi]`. ESP32-
 
 ## Catalog
 - Components (folders on main; options):
-  [network](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/network)
+  [network](https://github.com/p1ngb4ck/esphome-network/tree/main/components/network)
   ([options](CONFIGURATION.md#network)),
-  [wifi](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/wifi)
+  [wifi](https://github.com/p1ngb4ck/esphome-network/tree/main/components/wifi)
   ([options](CONFIGURATION.md#wifi)),
-  [ethernet](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/ethernet)
+  [ethernet](https://github.com/p1ngb4ck/esphome-network/tree/main/components/ethernet)
   ([options](CONFIGURATION.md#ethernet)),
-  [mdns](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/mdns),
-  [captive_portal](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/captive_portal),
-  [api](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/api),
-  [mqtt](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/mqtt)
+  [mdns](https://github.com/p1ngb4ck/esphome-network/tree/main/components/mdns),
+  [captive_portal](https://github.com/p1ngb4ck/esphome-network/tree/main/components/captive_portal),
+  [api](https://github.com/p1ngb4ck/esphome-network/tree/main/components/api),
+  [mqtt](https://github.com/p1ngb4ck/esphome-network/tree/main/components/mqtt)
   ([options](CONFIGURATION.md#api-or-mqtt-per-entity)),
-  [improv_serial](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/improv_serial)
+  [improv_serial](https://github.com/p1ngb4ck/esphome-network/tree/main/components/improv_serial)
   ([options](CONFIGURATION.md#improv_serial)),
-  [esp32_hosted](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/esp32_hosted)
+  [esp32_hosted](https://github.com/p1ngb4ck/esphome-network/tree/main/components/esp32_hosted)
   ([options](CONFIGURATION.md#esp32_hosted-update-sources)),
-  [boot_announce](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/boot_announce)
+  [boot_announce](https://github.com/p1ngb4ck/esphome-network/tree/main/components/boot_announce)
   ([options](CONFIGURATION.md#boot_announce)),
-  [openthread](https://github.com/p1ngb4ck/esphome-network/tree/main/esphome/components/openthread).
+  [openthread](https://github.com/p1ngb4ck/esphome-network/tree/main/components/openthread).
 - Branches: [main](https://github.com/p1ngb4ck/esphome-network/tree/main),
   [pr/boot-announce](https://github.com/p1ngb4ck/esphome-network/tree/pr/boot-announce),
   [pr/esp32-hosted-update-sources](https://github.com/p1ngb4ck/esphome-network/tree/pr/esp32-hosted-update-sources),
@@ -153,7 +153,7 @@ scan results, the name from the NVS, Improv identity, API / MQTT per entity, `es
 
 ## Branches
 
-One branch per change; `main` contains every branch. Base: ESPHome `dev` at `a5a75738ad`.
+One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994a87176f`.
 
 - `pr/network-priority` (ESP32; needs -): `network` `priority` changeable at runtime and saved,
   `on_active_interface`, the default route on the first connected interface in that order.
@@ -210,7 +210,7 @@ Everyone this project builds on: [ATTRIBUTIONS.md](https://github.com/p1ngb4ck/e
 
 ## Branch structure
 
-Each `pr/` branch holds one part of this topic on top of upstream and says in its `BRANCH.md` what it is based on.
+Every branch holds only this topic's components in `components/` (for `external_components`); the ESPHome core and every other component come from the installed ESPHome or from the topic repos named above. Each `pr/` branch holds one part of this topic and says in its `BRANCH.md` what it is based on.
 `main` holds all of them.
 
 | Branch | Based on |
