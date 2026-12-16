@@ -93,8 +93,7 @@ void APIServer::setup() {
 #endif
 
 #ifdef USE_CAMERA
-  if (camera::Camera::instance() != nullptr && !camera::Camera::instance()->is_internal() &&
-      !this->is_hidden(camera::Camera::instance())) {
+  if (camera::Camera::instance() != nullptr && !camera::Camera::instance()->is_internal()) {
     camera::Camera::instance()->add_listener(this);
   }
 #endif
@@ -418,7 +417,7 @@ void APIServer::dump_config() {
 
 // The checks stay apart from the loop so a publish with no client builds no stack frame
 void APIServer::on_entity_state_(EntityBase &obj, uint16_t message_type, uint8_t estimated_size) {
-  if (!obj.is_internal() && this->api_connection_count_ != 0 && !this->is_hidden(&obj))
+  if (!obj.is_internal() && this->api_connection_count_ != 0)
     this->send_entity_state_(obj, message_type, estimated_size);
 }
 void __attribute__((noinline)) APIServer::send_entity_state_(EntityBase &obj, uint16_t message_type,
@@ -431,7 +430,7 @@ void __attribute__((noinline)) APIServer::send_entity_state_(EntityBase &obj, ui
 
 #ifdef USE_EVENT
 void APIServer::on_event(event::Event *obj) {
-  if (obj->is_internal() || this->is_hidden(obj))
+  if (obj->is_internal())
     return;
   for (auto &c : this->active_clients()) {
     if (c->flags_.state_subscription)
@@ -818,14 +817,6 @@ void APIServer::on_shutdown() {
 
   for (auto &c : this->active_clients())
     c->send_shutdown_disconnect_();
-}
-
-void APIServer::relist_clients() {
-  for (auto &c : this->active_clients()) {
-    DisconnectRequest req;
-    if (!c->send_message(req))
-      c->schedule_message_front_(nullptr, DisconnectRequest::MESSAGE_TYPE, DisconnectRequest::ESTIMATED_SIZE);
-  }
 }
 
 bool APIServer::teardown() {

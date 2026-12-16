@@ -1104,6 +1104,8 @@ void APIConnection::set_camera_state(std::shared_ptr<camera::CameraImage> image)
     return;
   if (this->image_reader_ && this->image_reader_->available())
     return;
+  if (image->get_format() != esphome::camera::IMAGE_FORMAT_JPEG)
+    return;
   if (!image->was_requested_by(esphome::camera::API_REQUESTER) && !image->was_requested_by(esphome::camera::IDLE))
     return;
   if (!this->image_reader_) {
@@ -1832,7 +1834,7 @@ void APIConnection::on_hello_request(const HelloRequest &msg) {
   resp.api_version_minor = 20;
   // Send only the version string - the client only logs this for debugging and doesn't use it otherwise
   resp.server_info = esphome_version_ref();
-  resp.name = network::device_name();
+  resp.name = StringRef(App.get_name());
 #ifdef USE_API_KEEPALIVE_INTERVAL
   resp.keepalive_interval = KEEPALIVE_TIMEOUT_MS / 1000;
 #endif
@@ -1874,8 +1876,8 @@ void APIConnection::on_hello_request(const HelloRequest &msg) {
 
 void APIConnection::on_device_info_request() {
   DeviceInfoResponse resp;
-  resp.name = network::device_name();
-  resp.friendly_name = network::device_friendly_name();
+  resp.name = StringRef(App.get_name());
+  resp.friendly_name = StringRef(App.get_friendly_name());
 #ifdef USE_AREAS
   resp.suggested_area = StringRef(App.get_area());
 #endif
