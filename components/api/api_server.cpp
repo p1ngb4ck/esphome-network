@@ -764,6 +764,8 @@ void APIServer::on_log(uint8_t level, const char * /*tag*/, const char *message,
     return;
   }
   for (auto &c : this->active_clients()) {
+    if (this->log_target_ != nullptr && &*c != this->log_target_)
+      continue;
     if (!c->flags_.remove && c->get_log_subscription_level() >= level)
       c->try_send_log_message(level, message, message_len);
   }

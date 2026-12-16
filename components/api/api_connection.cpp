@@ -436,7 +436,9 @@ void APIConnection::on_subscribe_logs_request(const SubscribeLogsRequest &msg) {
   if (msg.dump_config)
     App.schedule_dump_config();
 #if defined(USE_LOGGER) && defined(USE_CRASH_HANDLER)
+  this->parent_->set_log_target(this);
   logger::log_crash_to_client();
+  this->parent_->set_log_target(nullptr);
 #endif
 }
 
@@ -1103,6 +1105,8 @@ void APIConnection::set_camera_state(std::shared_ptr<camera::CameraImage> image)
   if (!this->flags_.state_subscription)
     return;
   if (this->image_reader_ && this->image_reader_->available())
+    return;
+  if (image->get_format() != esphome::camera::IMAGE_FORMAT_JPEG)
     return;
   if (!image->was_requested_by(esphome::camera::API_REQUESTER) && !image->was_requested_by(esphome::camera::IDLE))
     return;
