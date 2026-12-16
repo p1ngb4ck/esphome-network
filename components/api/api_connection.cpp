@@ -436,7 +436,9 @@ void APIConnection::on_subscribe_logs_request(const SubscribeLogsRequest &msg) {
   if (msg.dump_config)
     App.schedule_dump_config();
 #if defined(USE_LOGGER) && defined(USE_CRASH_HANDLER)
+  this->parent_->set_log_target(this);
   logger::log_crash_to_client();
+  this->parent_->set_log_target(nullptr);
 #endif
 }
 
@@ -1832,7 +1834,7 @@ void APIConnection::on_hello_request(const HelloRequest &msg) {
   resp.api_version_minor = 20;
   // Send only the version string - the client only logs this for debugging and doesn't use it otherwise
   resp.server_info = esphome_version_ref();
-  resp.name = network::device_name();
+  resp.name = StringRef(App.get_name());
 #ifdef USE_API_KEEPALIVE_INTERVAL
   resp.keepalive_interval = KEEPALIVE_TIMEOUT_MS / 1000;
 #endif
@@ -1874,8 +1876,8 @@ void APIConnection::on_hello_request(const HelloRequest &msg) {
 
 void APIConnection::on_device_info_request() {
   DeviceInfoResponse resp;
-  resp.name = network::device_name();
-  resp.friendly_name = network::device_friendly_name();
+  resp.name = StringRef(App.get_name());
+  resp.friendly_name = StringRef(App.get_friendly_name());
 #ifdef USE_AREAS
   resp.suggested_area = StringRef(App.get_area());
 #endif
