@@ -153,7 +153,7 @@ scan results, the name from the NVS, Improv identity, API / MQTT per entity, `es
 
 ## Branches
 
-One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994a87176f`.
+One branch per change; `main` contains every branch. Base: ESPHome `dev` at `d09d54a773`.
 
 - `pr/network-priority` (ESP32; needs -): `network` `priority` changeable at runtime and saved,
   `on_active_interface`, the default route on the first connected interface in that order.
