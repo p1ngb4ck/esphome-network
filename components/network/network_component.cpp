@@ -126,7 +126,7 @@ static bool dns_is_netifs(esp_netif_t *netif) {
   }
   return true;
 }
-#endif
+
 bool NetworkComponent::move_interface(NetworkInterface interface, int delta) {
   auto it = std::find(this->order_.begin(), this->order_.end(), interface);
   if (it == this->order_.end())
@@ -147,6 +147,7 @@ bool NetworkComponent::move_interface(NetworkInterface interface, int delta) {
   return true;
 }
 
+void NetworkComponent::loop() {
   // Pin the default route to the first connected interface in the priority order
   // (order_); ESP-IDF's own route_prio selection would always favor WiFi.
   esp_netif_t *best = nullptr;
@@ -161,8 +162,7 @@ bool NetworkComponent::move_interface(NetworkInterface interface, int delta) {
   if (active != this->active_interface_) {
     this->active_interface_ = active;
 #ifdef NETWORK_ACTIVE_INTERFACE_LISTENER_COUNT
-    for (auto *listener : this->active_interface_listeners_)
-      listener->on_active_interface(active);
+    this->active_interface_callbacks_.call(active);
 #endif
   }
   if (best == nullptr) {
