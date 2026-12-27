@@ -11,10 +11,13 @@
 #include <memory>
 #include <span>
 
-#ifdef USE_WIFI
+#if defined(USE_WIFI) && !defined(USE_ESP32)
 #include "esphome/components/wifi/wifi_component.h"
 #endif
-#ifdef USE_ETHERNET
+#if defined(USE_ESP32) || defined(USE_WIFI)
+#define IMPROV_SERIAL_WIFI
+#endif
+#if defined(USE_ETHERNET) && !defined(USE_ESP32)
 #include "esphome/components/ethernet/ethernet_component.h"
 #endif
 #if defined(USE_NETWORK) && defined(USE_ESP32)
@@ -31,7 +34,7 @@ static constexpr uint16_t IMPROV_SERIAL_TIMEOUT = 100;
 // "IMPROV", version, type, length
 static constexpr size_t FRAME_HEADER_SIZE = 9;
 
-#ifdef USE_WIFI
+#ifdef IMPROV_SERIAL_WIFI
 // Wi-Fi connect failure timers: a fresh provision reports at 30 s (stock behavior), while
 // switching networks on an already-connected device (disconnect + reconnect) can legitimately
 // take longer; 90 s matches improv_ble's default wifi_timeout.
@@ -62,6 +65,9 @@ static_assert(MAX_SERIAL_RESPONSE <= improv::RPC_RESPONSE_MAX_SIZE, "builder buf
 
 class ImprovSerialComponent final : public Component, public improv_base::ImprovBase {
  public:
+#if defined(IMPROV_SERIAL_IDENTITY_NAMESPACE) && defined(USE_PREFERENCES_BACKUP)
+  ImprovSerialComponent();
+#endif
   void setup() override;
   void loop() override;
   void dump_config() override;
@@ -81,8 +87,8 @@ class ImprovSerialComponent final : public Component, public improv_base::Improv
 #endif
   std::vector<std::string> rpc_strings_() const;
   void send_ack_(uint8_t code);
-#ifdef USE_WIFI
-  void provision_(const wifi::WiFiAP &sta);
+#ifdef IMPROV_SERIAL_WIFI
+  void provision_(const std::string &ssid, const std::string &password, bool hidden, const network::IPAddress *manual);
 #endif
   /// Free the frame buffer; a session holds it only while a frame is arriving.
   void reset_rx_buffer_() {
@@ -95,7 +101,7 @@ class ImprovSerialComponent final : public Component, public improv_base::Improv
   bool send_state_byte_(improv::ImprovSerialType type, uint8_t value);
   void set_error_(improv::Error error) { this->send_state_byte_(improv::TYPE_ERROR_STATE, error); }
   bool send_response_(std::span<const uint8_t> response);
-#ifdef USE_WIFI
+#ifdef IMPROV_SERIAL_WIFI
   void on_wifi_connect_failed_();
 #endif
 
@@ -132,9 +138,11 @@ class ImprovSerialComponent final : public Component, public improv_base::Improv
 
   RAMUniquePtr<uint8_t[]> rx_buffer_;
   uint32_t last_read_byte_{0};
-#ifdef USE_WIFI
-  // Only held while provisioning
-  RAMUniquePtr<wifi::WiFiAP> connecting_sta_;
+  bool wifi_state_pending_{false};
+  void wifi_state_();
+#ifdef IMPROV_SERIAL_WIFI
+  std::string connecting_ssid_;
+  std::string connecting_password_;
 #endif
   improv::State state_{improv::STATE_AUTHORIZED};
   uint16_t rx_len_{0};

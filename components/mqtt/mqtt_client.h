@@ -55,10 +55,17 @@ extern const uint8_t SSL_FINGERPRINT[] PROGMEM;
 static constexpr size_t MQTT_COMPONENT_TYPE_MAX_LEN = 20;
 static constexpr size_t MQTT_SUFFIX_MAX_LEN = 32;
 static constexpr size_t MQTT_TOPIC_PREFIX_MAX_LEN = 64;  // Validated in Python: cv.Length(max=64)
+#ifdef USE_MQTT_SUB_DEVICE_TOPICS
+// Longest sub-device name in the config (set by codegen) plus its separator
+static constexpr size_t MQTT_SUB_DEVICE_SEGMENT_MAX_LEN = MQTT_SUB_DEVICE_NAME_MAX_LEN + 1;
+#else
+static constexpr size_t MQTT_SUB_DEVICE_SEGMENT_MAX_LEN = 0;
+#endif
 // Stack buffer size - safe because all inputs are length-validated at config time
-// Format: prefix + "/" + type + "/" + object_id + "/" + suffix + null
-static constexpr size_t MQTT_DEFAULT_TOPIC_MAX_LEN =
-    MQTT_TOPIC_PREFIX_MAX_LEN + 1 + MQTT_COMPONENT_TYPE_MAX_LEN + 1 + OBJECT_ID_MAX_LEN + 1 + MQTT_SUFFIX_MAX_LEN + 1;
+// Format: prefix + "/" + [sub_device + "/"] + type + "/" + object_id + "/" + suffix + null
+static constexpr size_t MQTT_DEFAULT_TOPIC_MAX_LEN = MQTT_TOPIC_PREFIX_MAX_LEN + 1 + MQTT_SUB_DEVICE_SEGMENT_MAX_LEN +
+                                                     MQTT_COMPONENT_TYPE_MAX_LEN + 1 + OBJECT_ID_MAX_LEN + 1 +
+                                                     MQTT_SUFFIX_MAX_LEN + 1;
 
 /// Stored callback of an MQTT subscription: the topic, then the payload. Both views end in '\0' and are valid
 /// only during the call.
@@ -160,8 +167,6 @@ enum MQTTClientState {
 
 class MQTTComponent;
 
-enum PublishWay : uint8_t { PUBLISH_BOTH = 0, PUBLISH_API = 1, PUBLISH_MQTT = 2 };
-
 class MQTTClientComponent final : public Component {
  public:
   MQTTClientComponent();
@@ -197,16 +202,13 @@ class MQTTClientComponent final : public Component {
   const MQTTDiscoveryInfo &get_discovery_info() const;
   /// Globally disable Home Assistant discovery.
   void disable_discovery();
-  void set_publish_count(uint16_t count);
-  void add_publish_entry(const EntityBase *entity, MQTTComponent *component, PublishWay way);
-  uint16_t publish_count() const { return this->publish_count_; }
-  const EntityBase *publish_entity(uint16_t index) const { return this->publish_[index].entity; }
-  const char *publish_kind(uint16_t index) const;
-  PublishWay publish_way(uint16_t index) const { return static_cast<PublishWay>(this->publish_[index].way); }
-  PublishWay publish_way_of(const EntityBase *entity) const;
-  bool is_mqtt_only(const EntityBase *entity) const { return this->publish_way_of(entity) == PUBLISH_MQTT; }
-  void set_publish_way(uint16_t index, PublishWay way);
-  void set_publish_way_all(PublishWay way);
+  void set_discovery(bool enable) {
+    if (!enable)
+      this->discovery_info_.prefix.clear();
+    else if (this->discovery_info_.prefix.empty())
+      this->discovery_info_.prefix = "homeassistant";
+  }
+  void set_discover_ip(bool enable) { this->discovery_info_.discover_ip = enable; }
   bool is_discovery_enabled() const;
   bool is_discovery_ip_enabled() const;
 
@@ -215,6 +217,12 @@ class MQTTClientComponent final : public Component {
   void set_cl_certificate(const char *cert) { this->mqtt_backend_.set_cl_certificate(cert); }
   void set_cl_key(const char *key) { this->mqtt_backend_.set_cl_key(key); }
   void set_skip_cert_cn_check(bool skip_check) { this->mqtt_backend_.set_skip_cert_cn_check(skip_check); }
+  void set_tls(bool tls) { this->mqtt_backend_.set_tls(tls); }
+  bool get_tls() const { return this->mqtt_backend_.get_tls(); }
+  void set_tls_pending(bool pending) { this->mqtt_backend_.set_tls_pending(pending); }
+  bool client_initialized() const { return this->mqtt_backend_.is_initialized(); }
+  void set_tls_names(const char *ca, const char *client);
+  void set_cert_store(Component *store);
 #endif
 #if defined(USE_ESP8266) && ASYNC_TCP_SSL_ENABLED
   // The broker's certificate SHA1, generated as SSL_FINGERPRINT in flash; the library keeps its own copy
@@ -412,30 +420,16 @@ class MQTTClientComponent final : public Component {
   static MQTTTopicSource copy_topic(StringRef topic);
 
   void send_device_info_();
-  struct PublishEntry {
-    const EntityBase *entity;
-    MQTTComponent *component;
-    uint8_t way;
-    uint8_t yaml_way;
-  };
-  void publish_setup_();
-  bool publish_apply_(uint16_t index, PublishWay way);
-  void publish_save_();
-  PublishEntry *publish_{nullptr};
-  uint16_t *publish_order_{nullptr};
-  uint16_t publish_count_{0};
-  uint16_t publish_capacity_{0};
-  ESPPreferenceObject publish_pref_;
 
+  bool has_auth_() const {
+    return !this->credentials_.address.empty() && !this->credentials_.username.empty() &&
+           !this->credentials_.password.empty();
+  }
   /// Reconnect to the MQTT broker if not already connected.
   void start_connect_();
   void start_dnslookup_();
   void check_dnslookup_();
-#if defined(USE_ESP8266) && LWIP_VERSION_MAJOR == 1
-  static void dns_found_callback(const char *name, ip_addr_t *ipaddr, void *callback_arg);
-#else
   static void dns_found_callback(const char *name, const ip_addr_t *ipaddr, void *callback_arg);
-#endif
 
   /// Re-calculate the availability property.
   void recalculate_availability_();

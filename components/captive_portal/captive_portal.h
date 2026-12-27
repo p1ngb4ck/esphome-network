@@ -40,7 +40,6 @@ class CaptivePortal final : public AsyncWebHandler, public Component {
 
  protected:
   web_server_base::WebServerBase *base_;
-  bool initialized_{false};
   bool active_{false};
   web_server_base::CaptiveDNS dns_;
 };

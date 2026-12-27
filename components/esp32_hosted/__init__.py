@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from esphome import pins
+import esphome.codegen as cg
 from esphome.components import esp32
 from esphome.components.const import CONF_ACTIVE_HIGH, CONF_SLOT, CONF_USE_PSRAM
 import esphome.config_validation as cv
@@ -11,6 +12,7 @@ from esphome.const import (
     CONF_CLK_PIN,
     CONF_CS_PIN,
     CONF_FREQUENCY,
+    CONF_ID,
     CONF_MISO_PIN,
     CONF_MOSI_PIN,
     CONF_PLATFORM,
@@ -18,7 +20,7 @@ from esphome.const import (
     CONF_TYPE,
     CONF_VARIANT,
 )
-from esphome.core import core_data_accessor
+from esphome.core import CORE, core_data_accessor
 from esphome.cpp_generator import add_build_flag, add_define
 import esphome.final_validate as fv
 from esphome.types import ConfigType
@@ -58,7 +60,26 @@ CONF_DATA_READY_PIN = "data_ready_pin"
 CONF_HANDSHAKE_ACTIVE_HIGH = "handshake_active_high"
 CONF_HANDSHAKE_PIN = "handshake_pin"
 CONF_SDIO_FREQUENCY = "sdio_frequency"
+CONF_SPI_HD_LINES = "spi_hd_lines"
 CONF_SPI_MODE = "spi_mode"
+CONF_SPI_RUNTIME = "spi_runtime"
+CONF_TRANSPORT = "transport"
+_SPI_RUNTIME_PINS = (CONF_MOSI_PIN, CONF_MISO_PIN, CONF_CS_PIN, CONF_HANDSHAKE_PIN, CONF_DATA_READY_PIN)
+_SPI_HD_RUNTIME_PINS = (CONF_CS_PIN, CONF_DATA_READY_PIN)
+_C6_SPI_PINS = (
+    "c6_clk_pin",
+    "c6_mosi_pin",
+    "c6_miso_pin",
+    "c6_cs_pin",
+    "c6_handshake_pin",
+    "c6_data_ready_pin",
+)
+_C6_HD_DATA_PINS = ("c6_d0_pin", "c6_d1_pin", "c6_d2_pin", "c6_d3_pin")
+_C6_PIN_UNSET = -1
+_C6_SPI_PIN_SCHEMA = {
+    cv.Optional(pin, default=_C6_PIN_UNSET): cv.int_range(min=_C6_PIN_UNSET, max=30)
+    for pin in (*_C6_SPI_PINS, *_C6_HD_DATA_PINS)
+}
 
 # ESP-NOW-over-hosted shim (esp_now_hosted.cpp). esp-hosted proxies esp_wifi.h
 # but not esp_now.h (espressif/esp-hosted-mcu#19), and esp_wifi_remote injects
@@ -70,18 +91,24 @@ CONF_SPI_MODE = "spi_mode"
 # CONFIG_IDF_TARGET_ESP32P4 so it compiles to nothing on hosts with a native
 # ESP-NOW stack. CustomRpc needs these two host-side Kconfig options. Host
 # registers 3 handlers (RESP, RECV, SEND); the coprocessor registers 1 (REQ);
-# we ask for 8 to leave room for other CustomRpc extensions alongside.
+# we ask for 16 to leave room for other CustomRpc extensions alongside.
 #
 # The coprocessor must run the matching custom firmware (a parallel effort in
 # esphome/esp-hosted-firmware). esp_now_hosted_rpc.h here is the canonical copy
 # of the wire contract and MUST stay byte-identical to the copy that coprocessor
 # firmware uses — the packed structs are the on-wire layout, so any divergence
 # silently corrupts every ESP-NOW frame.
-_MAX_CUSTOM_MSG_HANDLERS = 8
+_MAX_CUSTOM_MSG_HANDLERS = 16
+
+esp32_hosted_ns = cg.esphome_ns.namespace("esp32_hosted")
+Esp32Hosted = esp32_hosted_ns.class_("Esp32Hosted", cg.Component)
+Transport = esp32_hosted_ns.enum("Transport", is_class=True)
+TRANSPORTS = {"sdio": Transport.SDIO, "spi": Transport.SPI, "spi_hd": Transport.SPI_HD}
 
 # Shared fields for both transport modes
 BASE_SCHEMA = cv.Schema(
     {
+        cv.GenerateID(): cv.declare_id(Esp32Hosted),
         cv.Required(CONF_VARIANT): cv.one_of(*esp32.VARIANTS, upper=True),
         cv.Optional(CONF_ACTIVE_HIGH): cv.boolean,
         cv.Required(CONF_RESET_PIN): pins.internal_gpio_output_pin_number,
@@ -102,8 +129,50 @@ SDIO_SCHEMA = BASE_SCHEMA.extend(
         cv.Optional(CONF_SDIO_FREQUENCY, default="40MHz"): cv.All(
             cv.frequency, cv.Range(min=400e3, max=50e6)
         ),
+        cv.Optional(CONF_SPI_RUNTIME, default=False): cv.boolean,
+        cv.Optional(CONF_TRANSPORT, default="sdio"): cv.enum(TRANSPORTS, lower=True),
+        cv.Optional(CONF_SPI_HD_LINES): cv.one_of(1, 2, 4, int=True),
+        cv.Optional(CONF_MOSI_PIN): pins.internal_gpio_output_pin_number,
+        cv.Optional(CONF_MISO_PIN): pins.internal_gpio_input_pin_number,
+        cv.Optional(CONF_CS_PIN): pins.internal_gpio_output_pin_number,
+        cv.Optional(CONF_HANDSHAKE_PIN): pins.internal_gpio_input_pin_number,
+        cv.Optional(CONF_DATA_READY_PIN): pins.internal_gpio_input_pin_number,
+        cv.Optional(CONF_SPI_MODE): cv.int_range(min=0, max=3),
+        cv.Optional(CONF_FREQUENCY): cv.All(cv.frequency, cv.Range(min=1e6, max=40e6)),
+        **_C6_SPI_PIN_SCHEMA,
     }
 )
+
+
+def _c6_pin_given(config: ConfigType, pin: str) -> bool:
+    return config.get(pin, _C6_PIN_UNSET) != _C6_PIN_UNSET
+
+
+def _spi_hd_lines(config: ConfigType) -> int:
+    return config.get(CONF_SPI_HD_LINES, 4)
+
+
+def _c6_hd_pins(config: ConfigType) -> list[str]:
+    lines = _spi_hd_lines(config)
+    return ["c6_clk_pin", "c6_cs_pin", "c6_data_ready_pin", *_C6_HD_DATA_PINS[:lines]]
+
+
+def _validate_c6_spi_pins(config: ConfigType) -> ConfigType:
+    given = [pin for pin in (*_C6_SPI_PINS, *_C6_HD_DATA_PINS) if _c6_pin_given(config, pin)]
+    if not given:
+        return config
+    if config[CONF_VARIANT] != esp32.VARIANT_ESP32C6:
+        raise cv.Invalid("The C6 SPI pins are for an ESP32-C6 coprocessor", path=[given[0]])
+    hd = config.get(CONF_TRANSPORT) == "spi_hd"
+    needed = _c6_hd_pins(config) if hd else list(_C6_SPI_PINS)
+    missing = [pin for pin in needed if not _c6_pin_given(config, pin)]
+    if missing:
+        raise cv.Invalid(f"{missing[0]} is required with the other C6 SPI pins", path=[missing[0]])
+    if len({config[pin] for pin in needed}) != len(needed):
+        raise cv.Invalid(f"The C6 SPI pins must be {len(needed)} different GPIOs", path=[given[0]])
+    if not hd and config.get(CONF_SPI_MODE) == 0:
+        raise cv.Invalid("The C6 firmware runs SPI full duplex in modes 1 to 3", path=[CONF_SPI_MODE])
+    return config
 
 
 def _validate_active_high(config: ConfigType) -> ConfigType:
@@ -153,6 +222,7 @@ SPI_SCHEMA = BASE_SCHEMA.extend(
         cv.Optional(CONF_FREQUENCY): cv.All(cv.frequency, cv.Range(min=1e6, max=40e6)),
         cv.Optional(CONF_HANDSHAKE_ACTIVE_HIGH, default=True): cv.boolean,
         cv.Optional(CONF_DATA_READY_ACTIVE_HIGH, default=True): cv.boolean,
+        **_C6_SPI_PIN_SCHEMA,
     }
 )
 
@@ -176,10 +246,43 @@ def _validate_spi(config: ConfigType) -> ConfigType:
     return config
 
 
+def _validate_spi_runtime(config: ConfigType) -> ConfigType:
+    spi_keys = [
+        key for key in (*_SPI_RUNTIME_PINS, CONF_SPI_MODE, CONF_FREQUENCY, CONF_SPI_HD_LINES) if key in config
+    ]
+    if not config[CONF_SPI_RUNTIME]:
+        if config[CONF_TRANSPORT] != "sdio" or spi_keys:
+            raise cv.Invalid(
+                f"'{CONF_TRANSPORT}: spi / spi_hd' and the SPI keys need '{CONF_SPI_RUNTIME}: true'",
+                path=[spi_keys[0] if spi_keys else CONF_TRANSPORT],
+            )
+        return config
+    if config[CONF_TRANSPORT] == "spi_hd":
+        lines = _spi_hd_lines(config)
+        for pin in (*_SPI_HD_RUNTIME_PINS, *(CONF_D2_PIN, CONF_D3_PIN)[: 2 if lines == 4 else 0]):
+            if pin not in config:
+                raise cv.Invalid(f"{pin} is required when transport is spi_hd with {lines} lines", path=[pin])
+        if config[CONF_VARIANT] == esp32.VARIANT_ESP32C6:
+            for pin in _c6_hd_pins(config):
+                if not _c6_pin_given(config, pin):
+                    raise cv.Invalid(f"{pin} is required when transport is spi_hd", path=[pin])
+    elif config[CONF_TRANSPORT] == "spi":
+        for pin in _SPI_RUNTIME_PINS:
+            if pin not in config:
+                raise cv.Invalid(f"{pin} is required when transport is spi", path=[pin])
+        if config[CONF_VARIANT] == esp32.VARIANT_ESP32C6:
+            for pin in _C6_SPI_PINS:
+                if not _c6_pin_given(config, pin):
+                    raise cv.Invalid(f"{pin} is required when transport is spi", path=[pin])
+    return _validate_spi(config)
+
+
 CONFIG_SCHEMA = cv.typed_schema(
     {
-        "sdio": cv.All(SDIO_SCHEMA, _validate_sdio, _validate_active_high),
-        "spi": cv.All(SPI_SCHEMA, _validate_spi, _validate_active_high),
+        "sdio": cv.All(
+            SDIO_SCHEMA, _validate_sdio, _validate_spi_runtime, _validate_c6_spi_pins, _validate_active_high
+        ),
+        "spi": cv.All(SPI_SCHEMA, _validate_spi, _validate_c6_spi_pins, _validate_active_high),
     },
     default_type="sdio",
 )
@@ -253,9 +356,44 @@ def _configure_sdio(config: ConfigType) -> None:
         "CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ",
         int(config[CONF_SDIO_FREQUENCY] // 1000),
     )
+    add_define("USE_ESP32_HOSTED_RX_STAGING_WRAP")
     # sdio_rx_staging.cpp; the wrap sits in libsrc.a, so pull it in explicitly
     add_build_flag(f"-Wl,--wrap={_SDIO_RX_STAGING_TARGET}")
     add_build_flag(f"-Wl,--undefined=__wrap_{_SDIO_RX_STAGING_TARGET}")
+
+
+def _sync_esp_hosted_override(spi_runtime: bool) -> str:
+    import io
+    import shutil
+    import zipfile
+
+    from esphome.external_files import compute_local_file_path, download_content
+
+    from . import esp_hosted_patch as patch
+
+    dest = Path(CORE.build_path) / "components-src" / "espressif__esp_hosted"
+    marker = dest / ".esphome_esp_hosted_patch"
+    patches, files, stamp = patch.patch_set(spi_runtime)
+    if marker.is_file() and marker.read_text() == stamp:
+        return str(dest)
+    archive = download_content(patch.ESP_HOSTED_URL, compute_local_file_path(DOMAIN, patch.ESP_HOSTED_URL))
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        zf.extractall(dest)
+    for rel, old, new in patches:
+        target = dest / rel
+        text = target.read_text(encoding="utf-8") if target.is_file() else ""
+        if text.count(old) != 1:
+            raise cv.Invalid(
+                f"esp32_hosted: the patch does not apply to {rel} in espressif/esp_hosted {patch.ESP_HOSTED_VERSION}"
+            )
+        target.write_text(text.replace(old, new, 1), encoding="utf-8")
+    for rel, text in files.items():
+        (dest / rel).write_text(text, encoding="utf-8")
+    marker.write_text(stamp)
+    return str(dest)
 
 
 def _configure_spi(config: ConfigType) -> None:
@@ -303,8 +441,48 @@ def _configure_spi(config: ConfigType) -> None:
         )
 
 
+def _transport_setters(var: cg.MockObj, config: ConfigType) -> None:
+    cg.add(var.set_reset_pin(config[CONF_RESET_PIN]))
+    cg.add(var.set_clk_pin(config[CONF_CLK_PIN]))
+    runtime = config[CONF_TYPE] == "sdio" and config[CONF_SPI_RUNTIME]
+    hd = runtime and config[CONF_TRANSPORT] == "spi_hd"
+    for pin in (*_C6_SPI_PINS, *_C6_HD_DATA_PINS):
+        if _c6_pin_given(config, pin) or (runtime and config[CONF_VARIANT] == esp32.VARIANT_ESP32C6):
+            cg.add(getattr(var, f"set_{pin}")(config.get(pin, _C6_PIN_UNSET)))
+    if config[CONF_TYPE] == "sdio":
+        cg.add(var.set_cmd_pin(config[CONF_CMD_PIN]))
+        cg.add(var.set_d0_pin(config[CONF_D0_PIN]))
+        cg.add(var.set_d1_pin(config[CONF_D1_PIN]))
+        if config[CONF_BUS_WIDTH] == 4 or (hd and _spi_hd_lines(config) == 4):
+            cg.add(var.set_d2_pin(config[CONF_D2_PIN]))
+            cg.add(var.set_d3_pin(config[CONF_D3_PIN]))
+        cg.add(var.set_bus_width(config[CONF_BUS_WIDTH]))
+        cg.add(var.set_slot(config[CONF_SLOT]))
+        cg.add(var.set_sdio_frequency(config[CONF_SDIO_FREQUENCY]))
+        if config[CONF_SPI_RUNTIME]:
+            cg.add(var.set_transport(config[CONF_TRANSPORT]))
+            cg.add(var.set_spi_hd_lines(_spi_hd_lines(config)))
+            for pin in _SPI_RUNTIME_PINS:
+                cg.add(getattr(var, f"set_{pin}")(config.get(pin, -1)))
+            cg.add(var.set_spi_mode(config[CONF_SPI_MODE]))
+            cg.add(var.set_frequency(config[CONF_FREQUENCY]))
+        return
+    cg.add(var.set_transport(Transport.SPI))
+    cg.add(var.set_mosi_pin(config[CONF_MOSI_PIN]))
+    cg.add(var.set_miso_pin(config[CONF_MISO_PIN]))
+    cg.add(var.set_cs_pin(config[CONF_CS_PIN]))
+    cg.add(var.set_handshake_pin(config[CONF_HANDSHAKE_PIN]))
+    cg.add(var.set_data_ready_pin(config[CONF_DATA_READY_PIN]))
+    cg.add(var.set_spi_mode(config[CONF_SPI_MODE]))
+    cg.add(var.set_frequency(config[CONF_FREQUENCY]))
+
+
 async def to_code(config: ConfigType) -> None:
+    var = cg.new_Pvariable(config[CONF_ID])
+    await cg.register_component(var, config)
+    _transport_setters(var, config)
     add_define("USE_ESP32_HOSTED")
+    esp32.add_idf_sdkconfig_option("CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN", False)
     # The board choice defaults to an Espressif dev board, which locks every
     # pin's Kconfig range to that board and silently drops other values
     esp32.add_idf_sdkconfig_option("CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE", True)
@@ -357,8 +535,15 @@ async def to_code(config: ConfigType) -> None:
     os.environ["ESP_IDF_VERSION"] = f"{idf_ver.major}.{idf_ver.minor}"
     esp32.add_idf_component(name="espressif/esp_wifi_remote", ref="1.6.5")
     esp32.add_idf_component(name="espressif/wifi_remote_over_eppp", ref="0.3.3")
-    esp32.add_idf_component(name="espressif/eppp_link", ref="1.1.5")
-    esp32.add_idf_component(name="espressif/esp_hosted", ref="3.1.0")
+    esp32.add_idf_component(name="espressif/eppp_link", ref="1.1.6")
+    spi_runtime = config[CONF_TYPE] == "sdio" and config[CONF_SPI_RUNTIME]
+    if spi_runtime:
+        add_define("USE_ESP32_HOSTED_SPI_RUNTIME")
+        esp32.add_idf_component(
+            name="espressif/esp_hosted", override_path=_sync_esp_hosted_override(spi_runtime)
+        )
+    else:
+        esp32.add_idf_component(name="espressif/esp_hosted", ref="3.1.0")
     esp32.add_extra_script(
         "post",
         "esp32_hosted.py",

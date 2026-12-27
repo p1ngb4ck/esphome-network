@@ -78,13 +78,15 @@ KEY_NETWORK_PRIORITY = "network_priority"
 # accepted in the priority list. openthread and modem will be added here when
 # they wire up their setup-priority consumer in their own to_code — see
 # NETWORK_PLAN.md for the full multi-interface roadmap.
-VALID_NETWORK_TYPES = ["ethernet", "wifi", "usb_ethernet"]
+VALID_NETWORK_TYPES = ["ethernet", "wifi", "usb_ethernet", "usb_wifi", "spi_ethernet"]
 
 # Interfaces NetworkComponent::loop() knows how to arbitrate the default route
 # for. Deliberately NOT derived from VALID_NETWORK_TYPES: extending that list
 # without extending the C++ arbitration (and then this set) is caught in
 # _final_validate() as a config error instead of a silently mis-routed interface.
-ARBITRATED_NETWORK_TYPES = frozenset({"ethernet", "wifi", "usb_ethernet"})
+ARBITRATED_NETWORK_TYPES = frozenset(
+    {"ethernet", "wifi", "usb_ethernet", "usb_wifi", "spi_ethernet"}
+)
 
 # Setup priority base values — first in list gets the highest priority.
 #
@@ -133,16 +135,50 @@ def has_active_interface() -> bool:
     return CORE.is_esp32 and len(CORE.config.get(DOMAIN, {}).get(CONF_PRIORITY, [])) > 1
 
 
-async def register_active_interface_listener(listener: cg.MockObj) -> bool:
-    """Register an ActiveInterfaceListener with the NetworkComponent.
+async def request_active_interface_listener() -> cg.MockObj | None:
+    """Reserve an active interface callback slot; call once per callback from to_code.
 
-    The listener is notified from the main loop when the interface holding the
-    default route changes. Returns False, and registers nothing, when
-    has_active_interface() is False; the caller then needs another way to
-    follow interface changes.
+    Returns the NetworkComponent to pass the callback to with add_active_interface_callback(),
+    called from the main loop when the interface holding the default route changes. Returns
+    None, and reserves nothing, when has_active_interface() is False; the caller then needs
+    another way to follow interface changes.
     """
     if not has_active_interface():
+        return None
+    _request_active_interface_listener_slot()
+    return await cg.get_variable(CORE.config[DOMAIN][CONF_ID])
+
+
+async def register_active_interface_listener(listener: cg.MockObj) -> bool:
+    """Deprecated, removed in 2027.7.0: use request_active_interface_listener() and
+    add_active_interface_callback() instead."""
+    _LOGGER.warning(
+        "network.register_active_interface_listener() is deprecated and will be removed in "
+        "2027.7.0; use network.request_active_interface_listener() and "
+        "add_active_interface_callback() instead"
+    )
+    if (network := await request_active_interface_listener()) is None:
         return False
+    cg.add(network.add_active_interface_listener(listener))
+    return True
+
+
+KEY_INTERFACE_EVENTS = "network_interface_events"
+
+
+async def register_interface_listener(listener: cg.MockObj) -> bool:
+    if (network := await request_active_interface_listener()) is not None:
+        cg.add(network.add_active_interface_listener(listener))
+        return True
+    if not CORE.is_esp32 or DOMAIN not in CORE.config:
+        return False
+    if not CORE.data.get(KEY_INTERFACE_EVENTS, False):
+        CORE.data[KEY_INTERFACE_EVENTS] = True
+        cg.add_define("USE_NETWORK_INTERFACE_EVENTS")
+        if CONF_WIFI in CORE.config:
+            from esphome.components import wifi
+
+            wifi.request_connect_state_listener()
     _request_active_interface_listener_slot()
     network = await cg.get_variable(CORE.config[DOMAIN][CONF_ID])
     cg.add(network.add_active_interface_listener(listener))
@@ -155,6 +191,8 @@ NETWORK_INTERFACES = {
     "ethernet": NetworkInterface.NETWORK_INTERFACE_ETHERNET,
     "wifi": NetworkInterface.NETWORK_INTERFACE_WIFI,
     "usb_ethernet": NetworkInterface.NETWORK_INTERFACE_USB_ETHERNET,
+    "usb_wifi": NetworkInterface.NETWORK_INTERFACE_USB_WIFI,
+    "spi_ethernet": NetworkInterface.NETWORK_INTERFACE_SPI_ETHERNET,
 }
 ActiveInterfaceTrigger = network_ns.class_(
     "ActiveInterfaceTrigger", automation.Trigger.template()
@@ -242,7 +280,7 @@ def require_high_performance_networking() -> None:
     - WiFi: Increased RX/TX buffers, AMPDU aggregation, PSRAM allocation (set by wifi component)
 
     Configuration is PSRAM-aware:
-    - With PSRAM guaranteed: Aggressive settings (512 RX buffers, 512KB TCP windows)
+    - With PSRAM guaranteed: Aggressive settings (512 RX buffers, 128KB TCP windows)
     - Without PSRAM: Conservative optimized settings (64 buffers, 65KB TCP windows)
     - Ethernet only: 16KB TCP windows regardless of PSRAM, because ESP-IDF
       ethernet drivers keep received frames in internal RAM
@@ -308,6 +346,11 @@ def _ip_request(
         return config
 
     return validator
+
+
+def ipv4_enabled() -> bool:
+    """Return whether IPv4 is enabled after final validation. Call during code generation."""
+    return CORE.config[DOMAIN][CONF_ENABLE_IPV4]
 
 
 def require_ipv4(*path: str) -> Callable[[ConfigType], ConfigType]:
@@ -647,7 +690,7 @@ async def to_code(config: ConfigType) -> None:
 
         if psram_guaranteed and not ethernet_only:
             _LOGGER.info(
-                "Applying high-performance lwip settings (PSRAM guaranteed): 512KB TCP windows, 512 mailbox sizes"
+                "Applying high-performance lwip settings (PSRAM guaranteed): 128KB TCP windows, 512 mailbox sizes"
             )
             # PSRAM is guaranteed - use aggressive settings
             # Higher maximum values are allowed because CONFIG_LWIP_WND_SCALE is set to true
@@ -660,7 +703,11 @@ async def to_code(config: ConfigType) -> None:
 
             # Large TCP buffers and windows (requires PSRAM)
             add_idf_sdkconfig_option("CONFIG_LWIP_TCP_SND_BUF_DEFAULT", 65534)
-            add_idf_sdkconfig_option("CONFIG_LWIP_TCP_WND_DEFAULT", 512000)
+            # Smaller than the esp-adf value on purpose: WiFi lends its 512 RX buffers to
+            # lwip until the app reads the data or the out-of-order timeout frees it. At
+            # about 89 segments per window five busy or paused connections fit, six do not;
+            # an out-of-order limit alone does not help, unread data holds buffers too.
+            add_idf_sdkconfig_option("CONFIG_LWIP_TCP_WND_DEFAULT", 128000)
 
             # Large mailboxes for high throughput
             add_idf_sdkconfig_option("CONFIG_LWIP_TCPIP_RECVMBOX_SIZE", 512)
@@ -790,8 +837,7 @@ async def to_code(config: ConfigType) -> None:
 
 @coroutine_with_priority(CoroPriority.NETWORK_SERVICES)
 async def network_component_to_code(config: ConfigType) -> None:
-    var = cg.new_Pvariable(config[CONF_ID])
-    await cg.register_component(var, config)
+    var = await cg.new_component(config)
     if has_active_interface():
         # The priority order the arbitration starts from; a saved runtime order replaces it in setup()
         for entry in config[CONF_PRIORITY]:

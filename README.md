@@ -1,19 +1,23 @@
 # esphome-network
 
 ## Purpose
-Networking for ESPHome: several interfaces (WiFi, Ethernet, USB Ethernet) in a priority order changeable at runtime,
-WiFi networks and Ethernet settings at runtime, the device name from the NVS, Improv serial setup, the way each entity
-reaches Home Assistant (API, MQTT), `esp32_hosted` update sources and `boot_announce`.
+Networking for ESPHome: several interfaces (WiFi, Ethernet, SPI Ethernet, USB Ethernet, USB WiFi) in a priority order
+changeable at runtime, WiFi networks and Ethernet settings at runtime, the device name from the NVS, Improv serial
+setup, API and MQTT settings at runtime, `esp32_hosted` update sources and `boot_announce`.
 
 ## How it works
 - `network` keeps the interfaces in a `priority` order; the first connected one carries the default route and DNS.
   The order is changeable at runtime and saved.
 - `wifi` (saved networks, browse scan) and `ethernet` (address, on / off) keep runtime settings saved; the
-  EMAC driver runs only while it has a link and no higher-priority interface is connected.
+  EMAC driver runs only while it has a link and no higher-priority interface is connected. `spi_ethernet` adds an SPI
+  Ethernet chip as an interface of its own beside `ethernet`.
 - `name_from_nvs` gives every network component the device name from the NVS (one firmware for many devices);
   `improv_serial` sets interfaces and identity over serial.
-- With `api:` and `mqtt:` each entity reaches Home Assistant one way; `esp32_hosted` updates the coprocessor from
-  embedded, HTTP or storage sources; `boot_announce` sends a UDP packet after an armed restart.
+- `mqtt` can be configured at runtime (no broker needed in the YAML) and takes TLS certificates by name from
+  `cert_store`; `esp32_hosted` updates the coprocessor from embedded, HTTP or storage sources, also over its serial
+  port; `boot_announce` sends a UDP packet after an armed restart.
+- `api`, `mqtt`, `network`, `wifi`, `ethernet` and `esp32_hosted` belong together: take all those your configuration
+  uses from here.
 
 ## Quick start
 Chips: ESP32, ESP32-S2, ESP32-S3
@@ -40,30 +44,46 @@ Ethernet first: add `ethernet` and `network: priority: [ethernet, wifi]`. ESP32-
 | [`wifi: saved_networks`](CONFIGURATION.md#wifi) | room for 1-16 networks added at runtime | - |
 | [`on_scan_results`](CONFIGURATION.md#wifi) | a scan finished; results for UIs | - |
 | [`improv_serial: identity`](CONFIGURATION.md#improv_serial) | Improv RPCs set name, friendly name, API key | - |
-| [`mqtt: publish_default`](CONFIGURATION.md#api-or-mqtt-per-entity) | `api`, `mqtt` or `both` per entity | `both` |
-| [`esp32_hosted` `type`](CONFIGURATION.md#esp32_hosted-update-sources) | `embedded`, `http`, `storage` | - |
+| [`mqtt: tls_ca`](CONFIGURATION.md#mqtt) | CA certificate by name from `cert_store` | CA bundle |
+| [`api: encryption: generate_key`](CONFIGURATION.md#api) | the device makes its own key when it has none | `false` |
+| [`spi_ethernet: type`](CONFIGURATION.md#spi_ethernet) | the SPI Ethernet chip, e.g. `W5500` | required |
+| [`esp32_hosted: spi_runtime`](CONFIGURATION.md#esp32_hosted) | SDIO and SPI to the coprocessor in one firmware | `false` |
+| [`esp32_hosted` update `type`](CONFIGURATION.md#esp32_hosted-update-sources) | `embedded`, `http`, `storage` | - |
 | [`boot_announce: udp_id`](CONFIGURATION.md#boot_announce) | the `udp` component for the boot packet | - |
 
 ## Catalog
 - Components (folders on main; options):
-  [network](https://github.com/p1ngb4ck/esphome-network/tree/main/components/network)
-  ([options](CONFIGURATION.md#network)),
-  [wifi](https://github.com/p1ngb4ck/esphome-network/tree/main/components/wifi)
-  ([options](CONFIGURATION.md#wifi)),
-  [ethernet](https://github.com/p1ngb4ck/esphome-network/tree/main/components/ethernet)
-  ([options](CONFIGURATION.md#ethernet)),
-  [mdns](https://github.com/p1ngb4ck/esphome-network/tree/main/components/mdns),
-  [captive_portal](https://github.com/p1ngb4ck/esphome-network/tree/main/components/captive_portal),
-  [api](https://github.com/p1ngb4ck/esphome-network/tree/main/components/api),
-  [mqtt](https://github.com/p1ngb4ck/esphome-network/tree/main/components/mqtt)
-  ([options](CONFIGURATION.md#api-or-mqtt-per-entity)),
-  [improv_serial](https://github.com/p1ngb4ck/esphome-network/tree/main/components/improv_serial)
-  ([options](CONFIGURATION.md#improv_serial)),
-  [esp32_hosted](https://github.com/p1ngb4ck/esphome-network/tree/main/components/esp32_hosted)
-  ([options](CONFIGURATION.md#esp32_hosted-update-sources)),
-  [boot_announce](https://github.com/p1ngb4ck/esphome-network/tree/main/components/boot_announce)
-  ([options](CONFIGURATION.md#boot_announce)),
-  [openthread](https://github.com/p1ngb4ck/esphome-network/tree/main/components/openthread).
+  - [network](https://github.com/p1ngb4ck/esphome-network/tree/main/components/network): the interfaces, their order
+    and the device name ([options](CONFIGURATION.md#network))
+  - [wifi](https://github.com/p1ngb4ck/esphome-network/tree/main/components/wifi): WiFi with networks added at runtime
+    ([options](CONFIGURATION.md#wifi))
+  - [ethernet](https://github.com/p1ngb4ck/esphome-network/tree/main/components/ethernet): Ethernet with settings
+    changeable at runtime ([options](CONFIGURATION.md#ethernet))
+  - [spi_ethernet](https://github.com/p1ngb4ck/esphome-network/tree/main/components/spi_ethernet): an SPI Ethernet chip
+    beside `ethernet`, WiFi and USB Ethernet ([options](CONFIGURATION.md#spi_ethernet))
+  - [mdns](https://github.com/p1ngb4ck/esphome-network/tree/main/components/mdns): mDNS on every interface, with
+    services added at runtime
+  - [captive_portal](https://github.com/p1ngb4ck/esphome-network/tree/main/components/captive_portal): the setup page
+    of the WiFi access point, with the name from the NVS
+  - [api](https://github.com/p1ngb4ck/esphome-network/tree/main/components/api): the native API
+    ([options](CONFIGURATION.md#api))
+  - [homeassistant](https://github.com/p1ngb4ck/esphome-network/tree/main/components/homeassistant): entities and time
+    from Home Assistant, as in ESPHome
+  - [mqtt](https://github.com/p1ngb4ck/esphome-network/tree/main/components/mqtt): MQTT with broker and TLS settings
+    changeable at runtime ([options](CONFIGURATION.md#mqtt))
+  - [improv_serial](https://github.com/p1ngb4ck/esphome-network/tree/main/components/improv_serial): network and
+    identity set up over a serial port ([options](CONFIGURATION.md#improv_serial))
+  - [esp32_hosted](https://github.com/p1ngb4ck/esphome-network/tree/main/components/esp32_hosted): WiFi and Bluetooth
+    through a coprocessor, and its firmware updates ([options](CONFIGURATION.md#esp32_hosted))
+  - [boot_announce](https://github.com/p1ngb4ck/esphome-network/tree/main/components/boot_announce): a UDP packet when
+    the device is back after a restart ([options](CONFIGURATION.md#boot_announce))
+  - [network_services](https://github.com/p1ngb4ck/esphome-network/tree/main/components/network_services): the common
+    parent of the server components `ftp_server` and `webdav_server`; no options, it does nothing by itself
+  - [openthread](https://github.com/p1ngb4ck/esphome-network/tree/main/components/openthread): Thread, starting once
+    the NVS is ready
+- The package system's part of these components is in
+  [esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager) (`patches/`). That is also where each
+  entity's way to Home Assistant (API, MQTT) is chosen.
 - Branches: [main](https://github.com/p1ngb4ck/esphome-network/tree/main),
   [pr/boot-announce](https://github.com/p1ngb4ck/esphome-network/tree/pr/boot-announce),
   [pr/esp32-hosted-update-sources](https://github.com/p1ngb4ck/esphome-network/tree/pr/esp32-hosted-update-sources),
@@ -83,23 +103,39 @@ Ethernet first: add `ethernet` and `network: priority: [ethernet, wifi]`. ESP32-
   [pr/wifi-ap-state-callback](https://github.com/p1ngb4ck/esphome-network/tree/pr/wifi-ap-state-callback),
   [pr/wifi-saved-networks](https://github.com/p1ngb4ck/esphome-network/tree/pr/wifi-saved-networks),
   [pr/wifi-startup-done-callback](https://github.com/p1ngb4ck/esphome-network/tree/pr/wifi-startup-done-callback).
-- Needed repos: [esphome-esp32-platform](https://github.com/p1ngb4ck/esphome-esp32-platform) (`esp32`); per branch
-  [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`pr/esp32-nvs-ready`,
-  `pr/esp32-nvs-defaults`), [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface)
-  (`storage`, `esp32_hosted` `type: storage`), [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers)
-  (`usb_ethernet`).
-- All topics together: `github://p1ngb4ck/esphome@dev`.
+- Needs:
+  - always: [esphome-esp32-platform](https://github.com/p1ngb4ck/esphome-esp32-platform) (`esp32`)
+  - only with `api: encryption:`: [esphome-uart-tcp](https://github.com/p1ngb4ck/esphome-uart-tcp) (`noise`, `socket`)
+  - only with `api:` and a camera: [esphome-esp-video](https://github.com/p1ngb4ck/esphome-esp-video) (`camera`)
+  - only with `captive_portal`:
+    [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface) (`web_server_base`,
+    `web_server_idf`)
+  - only with `mqtt: tls_ca` / `tls_client_certificate`:
+    [esphome-cert-store](https://github.com/p1ngb4ck/esphome-cert-store) (`cert_store`) and what it needs
+  - only with `spi_ethernet` or an SPI chip in `ethernet`:
+    [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`spi`)
+  - only with `esp32_hosted` update `type: storage`:
+    [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface) (`storage`)
+  - only with `esp32_hosted` update `serial:`:
+    [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`preferences`) and
+    [esphome-uart-tcp](https://github.com/p1ngb4ck/esphome-uart-tcp) (`uart`); a `uart` whose pins are saved on the
+    device (`nvs_namespace`) also needs the ESPHome core of
+    [esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager), as in `p1ngb4ck/esphome` `dev`
+  - `usb_ethernet` and `usb_wifi` in `network: priority` are in
+    [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers)
+- All topics together: [`p1ngb4ck/esphome`](https://github.com/p1ngb4ck/esphome) `dev`, installed as the ESPHome (see
+  [Branches](#branches)).
 
 ---
 
 # Detailed version
 
-Networking changes for ESPHome. Several interfaces (WiFi, Ethernet, USB Ethernet) run with a priority order that can
-be changed at runtime and decides the default route. The WiFi network list is changeable at runtime, with scan
-results for a UI; Ethernet settings are changeable at runtime. The device name comes from the NVS (one firmware for
-many devices). Improv serial sets up interfaces and identity. Each entity reaches Home Assistant one way (API, MQTT
-or both). `esp32_hosted` updates the ESP32-C6 firmware from several sources, and `boot_announce` sends a packet to a
-waiting host when the device is back after a restart.
+Networking changes for ESPHome. Several interfaces (WiFi, Ethernet, SPI Ethernet, USB Ethernet, USB WiFi) run with a
+priority order that can be changed at runtime and decides the default route. The WiFi network list is changeable at
+runtime, with scan results for a UI; Ethernet settings are changeable at runtime. The device name comes from the NVS
+(one firmware for many devices). Improv serial sets up interfaces and identity. `esp32_hosted` updates the ESP32-C6
+firmware from several sources, and `boot_announce` sends a packet to a waiting host when the device is back after a
+restart.
 
 ## Examples
 
@@ -136,24 +172,23 @@ ethernet:
 
 Use your board's PHY and pins.
 
-Chips: `network`, `wifi`, `mdns`, `api`, `mqtt`, `improv_serial`, `boot_announce` all chips; Ethernet over EMAC
-ESP32, ESP32-P4, ESP32-S31; `esp32_hosted` the hosts (ESP32-P4, ESP32-H2).
+Chips: `network`, `wifi`, `mdns`, `api`, `mqtt`, `improv_serial`, `boot_announce` all chips; `spi_ethernet` every ESP32
+(ESP-IDF); Ethernet over EMAC ESP32, ESP32-P4, ESP32-S31; `esp32_hosted` the hosts (ESP32-P4, ESP32-H2).
 
 Needs: `esp32` from [esphome-esp32-platform](https://github.com/p1ngb4ck/esphome-esp32-platform) (`nvs_ready`,
-`LOOP_TASK_CORE`); `esp32_hosted` `type: storage` needs the storage interface
-([esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface)). The other components that carry
-this topic's changes - `mqtt`, `improv_serial`, `captive_portal`, `esp32_hosted`, `boot_announce`, `openthread` - are
-taken from here as well when a config uses them; `mqtt` from here needs `api` from here.
+`add_nvs_default`, `LOOP_TASK_CORE`); what single options need is listed under [Catalog](#catalog). The components of
+this repository belong together: take every one of them your configuration uses from here, also those that other
+components load by themselves (`network`, `mdns`).
 
 ## More
 
 **[CONFIGURATION.md](CONFIGURATION.md)**: every new option - interface priority and its trigger, saved networks and
-scan results, the name from the NVS, Improv identity, API / MQTT per entity, `esp32_hosted` update sources,
-`boot_announce`.
+scan results, the name from the NVS, `spi_ethernet`, Improv identity, `api` and `mqtt` at runtime, `esp32_hosted`
+transports and update sources, `boot_announce`.
 
 ## Branches
 
-One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994a87176f`.
+One branch per change; `main` contains every branch. Base: ESPHome `dev` at `d09d54a773`.
 
 - `pr/network-priority` (ESP32; needs -): `network` `priority` changeable at runtime and saved,
   `on_active_interface`, the default route on the first connected interface in that order.
@@ -180,7 +215,8 @@ One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994
 - `pr/improv-serial-identity` (ESP32; needs `pr/improv-serial-network`, `pr/network-name-from-nvs`): Improv serial
   RPCs 0x85 / 0x86 / 0x87: name, friendly name, an API key stored.
 - `pr/mqtt-api-publish-way` (as mqtt / api; needs -): which way each entity reaches Home Assistant:
-  `publish_default`, `publish_api` / `publish_mqtt` / `publish_both`, changeable at runtime.
+  `publish_default`, `publish_api` / `publish_mqtt` / `publish_both`, changeable at runtime. On `main` these options are
+  gone; `api_core` of [esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager) replaces them.
 - `pr/mqtt-events-free` (ESP32; needs -): inbound MQTT events give their topic / payload memory back when released.
 - `pr/mqtt-tls-sha512` (ESP32; needs `pr/esp32-cert-bundle-sha512`): MQTT over TLS keeps SHA-384 / SHA-512.
 - `pr/esp32-hosted-update-sources` (P4, H2 (hosts); needs `pr/storage`): `esp32_hosted` update: `embedded`, `http`
@@ -194,8 +230,10 @@ One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994
 `pr/storage` in [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface); `usb_ethernet`
 itself is in [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers).
 
-All topics together: `github://p1ngb4ck/esphome@dev`. `external_components` replaces components only; the ESPHome
-core of the build host stays as installed.
+All topics together: [`p1ngb4ck/esphome`](https://github.com/p1ngb4ck/esphome) `dev` is ESPHome with every topic and the
+package system. Its components need its own core, so install it as the ESPHome
+(`pip install https://github.com/p1ngb4ck/esphome/archive/dev.zip`), not as a source of `external_components`, which
+replaces components only.
 
 ## License
 

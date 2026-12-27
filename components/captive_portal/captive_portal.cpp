@@ -81,17 +81,16 @@ void CaptivePortal::setup() {
   this->disable_loop();
 }
 void CaptivePortal::start() {
+  if (!this->base_->has_handler(this)) {
+    this->base_->add_handler_without_auth(this);
+  }
   // Each start takes a web server reference that end() returns once
   if (this->active_)
     return;
   this->base_->init();
-  if (!this->initialized_) {
-    this->base_->add_handler_without_auth(this);
-  }
 
   this->dns_.start(wifi::global_wifi_component->wifi_soft_ap_ip());
 
-  this->initialized_ = true;
   this->active_ = true;
 
   // Enable loop() now that captive portal is active

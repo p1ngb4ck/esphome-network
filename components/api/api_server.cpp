@@ -9,11 +9,15 @@
 #include "esphome/core/application.h"
 #include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "esphome/core/util.h"
 #include "esphome/core/version.h"
 #ifdef USE_API_HOMEASSISTANT_SERVICES
 #include "homeassistant_service.h"
+#endif
+#ifdef USE_API_USER_DEFINED_ACTIONS
+#include "user_services.h"
 #endif
 
 #ifdef USE_LOGGER
@@ -29,29 +33,6 @@ ESPHOME_LOG_TAG(TAG, "api");
 
 // APIServer
 APIServer *global_api_server = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-
-#ifdef USE_API_NOISE
-static constexpr uint32_t NOISE_PSK_PREF_HASH = 88491486UL;
-#endif
-
-#if defined(USE_API_NOISE) && defined(USE_OTA_ENCRYPTION_PROVISIONED)
-bool load_saved_noise_psk(noise::psk_t &out) {
-  SavedNoisePsk saved;
-#ifdef USE_PREFERENCE_KEY_LOOKUP
-  const bool loaded =
-      global_preferences->load_from_key(NOISE_PSK_PREF_HASH, reinterpret_cast<uint8_t *>(&saved), sizeof(saved));
-#else
-  // Slot backends need the reservation walk; it only lands on the record when the reservations before
-  // it match a normal boot, otherwise the type checked checksum fails the load
-  const bool loaded = global_preferences->make_preference<SavedNoisePsk>(NOISE_PSK_PREF_HASH, true).load(&saved);
-#endif
-  // The all-zeros record means no key
-  if (!loaded || noise::NoiseContext::is_all_zeros(saved.psk))
-    return false;
-  out = saved.psk;
-  return true;
-}
-#endif
 
 APIServer::APIServer() { global_api_server = this; }
 
@@ -74,29 +55,20 @@ void APIServer::setup() {
 #ifdef USE_API_NOISE
   // Always reserve the slot: flash preferences are positional on esp8266, so
   // a yaml key build must keep the layout of a runtime key build
-  this->noise_pref_ = global_preferences->make_preference<SavedNoisePsk>(NOISE_PSK_PREF_HASH, true);
+  this->noise_pref_ = global_preferences->make_preference<SavedNoisePsk>(noise::NOISE_PSK_PREF_HASH, true);
 #ifndef USE_API_NOISE_PSK_FROM_YAML
-  // A cleared record loads fine but holds no key
-  if (this->load_and_apply_noise_psk_() && this->noise_ctx_.has_psk()) {
-    ESP_LOGD(TAG, "Loaded saved Noise PSK");
-  }
+  this->setup_noise_psk_();
 #endif
 #endif
 
 #ifdef USE_LOGGER
   if (logger::global_logger != nullptr) {
-    logger::global_logger->add_log_callback(
-        this, [](void *self, uint8_t level, const char *tag, const char *message, size_t message_len) {
-          static_cast<APIServer *>(self)->on_log(level, tag, message, message_len);
-        });
+    logger::global_logger->add_log_callback(bind_method<&APIServer::on_log>(this));
   }
 #endif
 
 #ifdef USE_CAMERA
-  if (camera::Camera::instance() != nullptr && !camera::Camera::instance()->is_internal() &&
-      !this->is_hidden(camera::Camera::instance())) {
-    camera::Camera::instance()->add_listener(this);
-  }
+  this->listen_camera();
 #endif
 
   // Initialize last_connected_ for reboot timeout tracking
@@ -120,6 +92,8 @@ void APIServer::setup() {
         if (!c->send_message(req)) {
           API_LOG_MSG_DROPPED(TAG, "Disconnect request");
         }
+        // Close it even if the client ignores the request
+        c->flags_.next_close = true;
       }
     });
   }
@@ -218,6 +192,12 @@ void APIServer::loop() {
   if (!connected) {
     // Network is down - disconnect all clients
     for (auto &client : this->active_clients()) {
+#ifdef USE_API_LOOPBACK_CLIENTS
+      // A client on the IPv4 loopback address, such as one bridged from a serial port, does not need the network
+      if (client->flags_.loopback) {
+        continue;
+      }
+#endif
       client->on_fatal_error();
       client->log_client_(ESPHOME_LOG_LEVEL_WARN, LOG_STR("Network down; disconnect"));
     }
@@ -350,7 +330,13 @@ void __attribute__((flatten)) APIServer::accept_new_connections_() {
 
     ESP_LOGD(TAG, "Accept %s", peername);
 
+#ifdef USE_API_LOOPBACK_CLIENTS
+    uint32_t ipv4;
+    this->add_client_(std::move(sock))->flags_.loopback =
+        socket::sockaddr_to_ipv4((struct sockaddr *) &source_addr, &ipv4) && (ntohl(ipv4) >> 24) == 127;
+#else
     this->add_client_(std::move(sock));
+#endif
   }
 }
 
@@ -499,6 +485,14 @@ bool APIServer::send_homeassistant_action(const HomeassistantActionRequest &call
   }
   return sent;
 }
+
+bool APIServer::has_homeassistant_action_subscriber() const {
+  for (uint8_t i = 0; i < this->api_connection_count_; i++) {
+    if (this->clients_[i]->flags_.service_call_subscription)
+      return true;
+  }
+  return false;
+}
 #ifdef USE_API_HOMEASSISTANT_ACTION_RESPONSES
 void APIServer::register_action_response_callback(uint32_t call_id, bool sent, ActionResponseCallback callback) {
   this->action_response_callbacks_.push_back({call_id, sent, std::move(callback)});
@@ -575,21 +569,20 @@ void APIServer::add_extra_state_subscription_(const HomeAssistantStateSubscripti
 }
 
 // Strings and callback of a std::string subscription; never freed, so the record's pointers stay valid
-template<typename F> struct OwnedStateSubscription {
+struct OwnedStateSubscription {
   std::string entity_id;
   std::string attribute;
-  F callback;
+  std::function<void(StringRef)> callback;
 };
 
-template<typename F>
 static APIServer::HomeAssistantStateSubscription make_owned_state_subscription(std::string entity_id,
-                                                                               optional<std::string> attribute, F &&f,
+                                                                               optional<std::string> attribute,
+                                                                               std::function<void(StringRef)> &&f,
                                                                                bool once) {
   // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-  auto *owned = new OwnedStateSubscription<std::decay_t<F>>{
-      std::move(entity_id), attribute.has_value() ? std::move(*attribute) : std::string(), std::forward<F>(f)};
+  auto *owned = new OwnedStateSubscription{std::move(entity_id),
+                                           attribute.has_value() ? std::move(*attribute) : std::string(), std::move(f)};
   return {owned->entity_id.c_str(), attribute.has_value() ? owned->attribute.c_str() : nullptr,
-          // A legacy std::string callback gets a copy through StringRef's conversion
           Callback<void(StringRef)>::create([owned](StringRef state) { owned->callback(state); }), once,
           APIServer::HomeAssistantStateSubscription::unsent_entity_id_len(owned->entity_id.size(), once)};
 }
@@ -603,19 +596,6 @@ void APIServer::subscribe_home_assistant_state(std::string entity_id, optional<s
 
 void APIServer::get_home_assistant_state(std::string entity_id, optional<std::string> attribute,
                                          std::function<void(StringRef)> &&f) {
-  this->add_extra_state_subscription_(
-      make_owned_state_subscription(std::move(entity_id), std::move(attribute), std::move(f), true));
-}
-
-// Legacy std::string callback (for custom_api_device.h)
-void APIServer::subscribe_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                               std::function<void(const std::string &)> &&f) {
-  this->add_extra_state_subscription_(
-      make_owned_state_subscription(std::move(entity_id), std::move(attribute), std::move(f), false));
-}
-
-void APIServer::get_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                         std::function<void(const std::string &)> &&f) {
   this->add_extra_state_subscription_(
       make_owned_state_subscription(std::move(entity_id), std::move(attribute), std::move(f), true));
 }
@@ -701,6 +681,54 @@ bool APIServer::load_and_apply_noise_psk_() {
   return true;
 }
 
+void APIServer::set_encryption_key(const char *base64) {
+  static constexpr size_t ENCODED_SIZE = 44;
+  if (base64 == nullptr || base64[0] == '\0')
+    return;
+  noise::psk_t psk;
+  if (strlen(base64) != ENCODED_SIZE || base64[ENCODED_SIZE - 1] != '=' ||
+      base64_decode(reinterpret_cast<const uint8_t *>(base64), ENCODED_SIZE, psk.data(), psk.size()) != psk.size() ||
+      noise::NoiseContext::is_all_zeros(psk)) {
+    ESP_LOGW(TAG, "Pre-defined Noise PSK is not base64 of 32 bytes");
+    return;
+  }
+  this->saved_psk_.psk = psk;
+  this->predefined_psk_ = true;
+}
+
+void APIServer::store_and_apply_noise_psk_() {
+  if (!this->noise_pref_.save(&this->saved_psk_) || !global_preferences->sync()) {
+    ESP_LOGW(TAG, "Failed to save Noise PSK");
+  }
+  this->noise_ctx_.set_psk(this->saved_psk_.psk.data());
+}
+
+void APIServer::setup_noise_psk_() {
+  if (this->predefined_psk_) {
+    SavedNoisePsk saved{};
+    if (this->noise_pref_.load(&saved) && saved.psk == this->saved_psk_.psk) {
+      this->noise_ctx_.set_psk(this->saved_psk_.psk.data());
+    } else {
+      this->store_and_apply_noise_psk_();
+    }
+    return;
+  }
+  if (this->load_and_apply_noise_psk_() && this->noise_ctx_.has_psk()) {
+    ESP_LOGD(TAG, "Loaded saved Noise PSK");
+    return;
+  }
+#ifdef USE_API_NOISE_GENERATE
+  if (!random_bytes(this->saved_psk_.psk.data(), this->saved_psk_.psk.size()) ||
+      noise::NoiseContext::is_all_zeros(this->saved_psk_.psk)) {
+    this->saved_psk_ = {};
+    ESP_LOGE(TAG, "No random bytes for a Noise PSK");
+    return;
+  }
+  this->store_and_apply_noise_psk_();
+  ESP_LOGI(TAG, "Generated Noise PSK");
+#endif
+}
+
 bool APIServer::save_noise_psk(noise::psk_t psk, bool make_active) {
   if (this->saved_psk_.psk == psk) {
     ESP_LOGW(TAG, "New PSK matches old");
@@ -773,6 +801,27 @@ void APIServer::on_log(uint8_t level, const char * /*tag*/, const char *message,
 #endif
 
 #ifdef USE_CAMERA
+void APIServer::listen_camera() {
+  camera::Camera *listed = camera::Camera::instance();
+  if (listed != nullptr && !listed->is_internal() && !this->is_hidden(listed))
+    camera::Camera::listen(this);
+}
+
+void APIServer::start_camera_stream() {
+  camera::Camera *camera = this->source_camera();
+  if (this->stream_camera_ != camera)
+    this->stop_camera_stream();
+  this->stream_camera_ = camera;
+  if (camera != nullptr)
+    camera->start_stream(camera::API_REQUESTER);
+}
+
+void APIServer::stop_camera_stream() {
+  if (camera::Camera::present(this->stream_camera_))
+    this->stream_camera_->stop_stream(camera::API_REQUESTER);
+  this->stream_camera_ = nullptr;
+}
+
 void APIServer::on_camera_image(const std::shared_ptr<camera::CameraImage> &image) {
   for (auto &c : this->active_clients()) {
     if (!c->flags_.remove)
@@ -820,14 +869,6 @@ void APIServer::on_shutdown() {
 
   for (auto &c : this->active_clients())
     c->send_shutdown_disconnect_();
-}
-
-void APIServer::relist_clients() {
-  for (auto &c : this->active_clients()) {
-    DisconnectRequest req;
-    if (!c->send_message(req))
-      c->schedule_message_front_(nullptr, DisconnectRequest::MESSAGE_TYPE, DisconnectRequest::ESTIMATED_SIZE);
-  }
 }
 
 bool APIServer::teardown() {
@@ -915,18 +956,6 @@ void APIServer::send_action_response(uint32_t action_call_id, bool success, Stri
   }
   ESP_LOGW(TAG, "Cannot send response: no active call found for action_call_id %" PRIu32, action_call_id);
 }
-#ifdef USE_API_USER_DEFINED_ACTION_RESPONSES_JSON
-void APIServer::send_action_response_json_(uint32_t action_call_id, bool success, StringRef error_message,
-                                           void (*build)(void *ctx, JsonObject root), void *ctx, bool with_data) {
-  if (!with_data) {
-    this->send_action_response(action_call_id, success, error_message);
-    return;
-  }
-  const auto json = json::build_json([build, ctx](JsonObject root) { build(ctx, root); });
-  this->send_action_response(action_call_id, success, error_message, reinterpret_cast<const uint8_t *>(json.data()),
-                             json.size());
-}
-#endif  // USE_API_USER_DEFINED_ACTION_RESPONSES_JSON
 #endif  // USE_API_USER_DEFINED_ACTION_RESPONSES
 
 }  // namespace esphome::api
