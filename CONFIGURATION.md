@@ -134,6 +134,7 @@ transport is built in, and `transport` is a value applied at start instead of a 
 | `spi_runtime` | `false` | Build SDIO and both SPI transports in. |
 | `transport` | `sdio` | With `spi_runtime`: `sdio`, `spi` (full duplex) or `spi_hd` (half duplex). |
 | `spi_hd_lines` | `4` | Data lines of `spi_hd`: `1`, `2` or `4`. |
+| `coprocessor_flash` | `4` | Flash of the coprocessor in MB, 2-128. |
 | `mosi_pin`, `miso_pin`, `cs_pin`, `handshake_pin`, `data_ready_pin`, `spi_mode`, `frequency` | - | The SPI transport, as with `type: spi`; `spi_hd` needs `cs_pin` and `data_ready_pin`. |
 | `c6_clk_pin`, `c6_mosi_pin`, `c6_miso_pin`, `c6_cs_pin`, `c6_handshake_pin`, `c6_data_ready_pin`, `c6_d0_pin` - `c6_d3_pin` | `-1` | ESP32-C6 coprocessor: its own GPIOs of the SPI transport. |
 
@@ -144,14 +145,16 @@ The `update` platform for the ESP32-C6 (or other co-processor) firmware takes a 
 | Type | Options |
 |---|---|
 | `embedded` | `path` (a file next to the YAML) or `url` (downloaded at build time), `sha256` (required). |
-| `http` | `source` (a manifest URL), the usual `update_interval`. |
+| `http` | `source` (a manifest URL), the usual `update_interval`; `releases` (`false`), see [below](#released-firmware-stock-or-bluetooth-offload). |
 | `storage` | `source` (an image or a `.json` manifest on a storage), `sha256` (required for an image). |
 
-Every type also takes `on_progress` (`x`: percent) and `serial`: the coprocessor's firmware written over a UART to its
-boot loader, with `baud_rate` (`460800`) and `enabled` (`false`, the default of the runtime setting). The action
-`esp32_hosted.update_source` takes the source from a `text` entity.
+Every type also takes `on_progress` (`x`: percent), `on_change` (something of the update changed) and `serial`: the
+coprocessor's firmware written over a UART to its boot loader, with `baud_rate` (`460800`) and `enabled` (`false`, the
+default of the runtime setting). The action `esp32_hosted.update_source` takes the source from a `text` entity,
+`esp32_hosted.serial_read` / `esp32_hosted.serial_set` read and set the serial route (on / off, port, boot pin).
 
-Several entities can exist in one build; installs run as one non-blocking sequence.
+Several entities can exist in one build; installs run as one non-blocking sequence. All files are loaded and checked
+before WiFi stops.
 
 ```yaml
 update:
@@ -163,6 +166,45 @@ update:
     name: C6 firmware from SD
     type: storage
     source: /sdcard/firmware/c6.bin
+```
+
+### Released firmware, stock or Bluetooth offload
+
+With `releases: true` one `http` entity does all of it: it reads a list of released firmware and offers the one that
+fits the coprocessor and the settings, which are kept on the device. The list comes from `source`; with
+`package_manager` also from `coprocessor-updates.json` of its repositories, then `source` is optional. A `.json` list on
+a storage can take its place at runtime (`esp32_hosted.update_source`). Needs `storage`
+([esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface)).
+
+- The kind is the official firmware (stock) or the one with Bluetooth offload
+  ([p4-c6-xbt](https://github.com/p1ngb4ck/p4-c6-xbt)). Offload is not offered when the coprocessor is known to have
+  less than 4 MB of flash; for a smaller one set `coprocessor_flash` of [`esp32_hosted`](#esp32_hosted), since the stock
+  firmware does not report its size.
+- When it checks is the setting `check`, daily until it is changed; `update_interval` has no effect. The channel starts
+  as stable.
+- `time_id`: the clock the daily and weekly checks go by; taken by itself when there is a `time:`.
+
+The `select` platform `esp32_hosted` (`update_id`) shows the kind as an entity: `Official (stock)` or
+`Bluetooth offload`.
+
+| Action | Options |
+|---|---|
+| `esp32_hosted.update_read` | `on_read`: an automation with the state (`running`, `installed`, `offer`, `kind`, `change`, `offload_fits`, `check`, `channel`, `automatic`, `checking`, `step`, `percent`, `last`, `next`, `note`, `wired`, `offer_channel`). |
+| `esp32_hosted.update_set` | `kind` (`1` stock, `2` offload, `0` as it is), `check` (`0` never, `1` at start, `2` daily, `3` weekly), `channel` (`0` stable, `1` beta, `2` dev), `automatic` (install a newer version of the same kind by itself). |
+
+```yaml
+update:
+  - platform: esp32_hosted
+    id: coprocessor_update
+    name: Coprocessor firmware
+    type: http
+    releases: true
+    source: https://example.org/coprocessor-updates.json
+
+select:
+  - platform: esp32_hosted
+    name: Coprocessor firmware kind
+    update_id: coprocessor_update
 ```
 
 ## `boot_announce`

@@ -49,6 +49,7 @@ Ethernet first: add `ethernet` and `network: priority: [ethernet, wifi]`. ESP32-
 | [`spi_ethernet: type`](CONFIGURATION.md#spi_ethernet) | the SPI Ethernet chip, e.g. `W5500` | required |
 | [`esp32_hosted: spi_runtime`](CONFIGURATION.md#esp32_hosted) | SDIO and SPI to the coprocessor in one firmware | `false` |
 | [`esp32_hosted` update `type`](CONFIGURATION.md#esp32_hosted-update-sources) | `embedded`, `http`, `storage` | - |
+| [`esp32_hosted` update `releases`](CONFIGURATION.md#released-firmware-stock-or-bluetooth-offload) | released firmware, stock or Bluetooth offload, chosen on the device | `false` |
 | [`boot_announce: udp_id`](CONFIGURATION.md#boot_announce) | the `udp` component for the boot packet | - |
 
 ## Catalog
@@ -114,7 +115,7 @@ Ethernet first: add `ethernet` and `network: priority: [ethernet, wifi]`. ESP32-
     [esphome-cert-store](https://github.com/p1ngb4ck/esphome-cert-store) (`cert_store`) and what it needs
   - only with `spi_ethernet` or an SPI chip in `ethernet`:
     [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`spi`)
-  - only with `esp32_hosted` update `type: storage`:
+  - only with `esp32_hosted` update `type: storage` or `releases: true`:
     [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface) (`storage`)
   - only with `esp32_hosted` update `serial:`:
     [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`preferences`) and
@@ -220,7 +221,8 @@ One branch per change; `main` contains every branch. Base: ESPHome `dev` at `d09
 - `pr/mqtt-events-free` (ESP32; needs -): inbound MQTT events give their topic / payload memory back when released.
 - `pr/mqtt-tls-sha512` (ESP32; needs `pr/esp32-cert-bundle-sha512`): MQTT over TLS keeps SHA-384 / SHA-512.
 - `pr/esp32-hosted-update-sources` (P4, H2 (hosts); needs `pr/storage`): `esp32_hosted` update: `embedded`, `http`
-  and `storage` sources per entity, one non-blocking install sequence, `sha256`.
+  and `storage` sources per entity, one non-blocking install sequence, `sha256`. `main` goes further: released
+  firmware, stock or Bluetooth offload, and the serial route.
 - `pr/boot-announce` (ESP32; needs `pr/network-priority`): `boot_announce`: after an armed restart, a UDP packet once
   the network is up, repeated until acknowledged.
 
