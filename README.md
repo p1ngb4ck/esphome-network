@@ -118,7 +118,8 @@ Ethernet first: add `ethernet` and `network: priority: [ethernet, wifi]`. ESP32-
   - only with `esp32_hosted` update `type: storage` or `releases: true`:
     [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface) (`storage`)
   - only with `esp32_hosted` update `serial:`:
-    [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`preferences`) and
+    [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`preferences`, `binary_storage`),
+    [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface) (`storage`) and
     [esphome-uart-tcp](https://github.com/p1ngb4ck/esphome-uart-tcp) (`uart`); a `uart` whose pins are saved on the
     device (`nvs_namespace`) also needs the ESPHome core of
     [esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager), as in `p1ngb4ck/esphome` `dev`
